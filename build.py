@@ -124,9 +124,9 @@ def pack(module_name: str):
 
 
 def build(
-    gh_token: str | None = None,
     proj_name="cloudreve",
     repo_name="cloudreve/cloudreve",
+    gh_token: str | None = None,
 ):
     try:
         ver, url = latest_release(repo_name, gh_token)
@@ -160,4 +160,4 @@ if __name__ == "__main__":
         help="Optional GitHub token for authenticated API requests",
     )
     args = parser.parse_args()
-    build(args.gh_token)
+    build(gh_token=args.gh_token)
