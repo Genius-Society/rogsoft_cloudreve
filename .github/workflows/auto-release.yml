@@ -8,83 +8,107 @@ on:
   schedule:
     - cron: "0 18 * * *"
 
-  workflow_dispatch: # 允许手动触发
+  workflow_dispatch:
 
 permissions:
   contents: write
 
-jobs:
-  job-on-schedule:
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
-    runs-on: ubuntu-latest
-    steps:
-      # Step 1: 检出当前仓库代码
-      - name: Checkout repository
-        uses: actions/checkout@v5
-      # Step 2: 配置 Git
-      - name: Configure Git
-        run: |
-          git config --global user.name "${{ secrets.GIT_NAME }}"
-          git config --global user.email "${{ secrets.GIT_EMAIL }}"
-      # Step 3: 同步至 Gitee
-      - name: Check Binary Update
-        env:
-          GIT_TOKEN: ${{ secrets.GIT_TOKEN }}
-          BASE_URL: ${{ secrets.BASE_URL }}
-          GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
-        run: |
-          python ./build.py
-          VERSION=$(cat ./*/version)
-          git clone https://Genius-Society:$GITEE_TOKEN@gitee.com/Genius-Society/rogsoft_cloudreve.git ../gitee_repo
-          rm -rf .git
-          cp -rf ../gitee_repo/.git ./
-          if [ -n "$(git status --porcelain)" ]; then
-            echo "Files are different, committing changes..."
-            git add .
-            git commit -m "Upd ver to $VERSION at $(date '+%Y-%m-%d %H:%M:%S')"
-            git push
-          else
-            diff_days=$(curl -s https://api.github.com/repos/Genius-Society/rogsoft_cloudreve/releases/latest | python3 -c "import sys,json,datetime;d=json.load(sys.stdin);p=datetime.datetime.strptime(d['published_at'],'%Y-%m-%dT%H:%M:%SZ').replace(tzinfo=datetime.timezone.utc);print((datetime.datetime.now(datetime.timezone.utc)-p).days)")
-            if [ "$diff_days" -gt 58 ]; then
-              wget --header="Authorization: token $GIT_TOKEN" -P ../ $BASE_URL/release.py
-              python ../release.py --ver "$VERSION" --token "$GIT_TOKEN"
-              echo "Avoid 60-day cron sleep: force-release regularly"
-            else
-              echo "Files are the same, no changes."
-            fi
-          fi
+concurrency:
+  group: auto-release-${{ github.ref }}
+  cancel-in-progress: false
 
-  job-on-push:
-    if: github.event_name == 'push'
+jobs:
+  release:
     runs-on: ubuntu-latest
     steps:
-      # Step 1: 检出当前仓库代码
       - name: Checkout repository
         uses: actions/checkout@v5
-      # Step 2: 配置 Git
-      - name: Configure Git
-        run: |
-          git config --global user.name "${{ secrets.GIT_NAME }}"
-          git config --global user.email "${{ secrets.GIT_EMAIL }}"
-      # Step 3: 发布至 GitHub
-      - name: Update Release
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Build plugin package
         env:
-          GIT_TOKEN: ${{ secrets.GIT_TOKEN }}
-          SF_PASS: ${{ secrets.SF_PASS }}
-          BASE_URL: ${{ secrets.BASE_URL }}
+          GH_TOKEN: ${{ github.token }}
         run: |
-          python ./build.py
-          VERSION=$(cat ./*/version)
-          if [ -n "$(git status --porcelain)" ]; then
-            echo "Files are different, committing changes..."
-            git add .
-            git commit -m "Upd ver to $VERSION at $(date '+%Y-%m-%d %H:%M:%S')"
-            git push
-          else
-            echo "Files are the same, no changes."
-          fi
-          wget --header="Authorization: token $GIT_TOKEN" $BASE_URL/release.py
-          python ./release.py --ver "$VERSION" --token "$GIT_TOKEN"
-          mkdir v"$VERSION"
-          mv cloudreve.tar.gz ./v"$VERSION"
-          sshpass -p "$SF_PASS" rsync -avz -e "ssh -o StrictHostKeyChecking=no" LICENSE README.md v"$VERSION" genius-society@frs.sourceforge.net:/home/frs/project/rogsoft-cloudreve/
+          rm -f cloudreve.tar.gz
+          python ./build.py --gh-token "$GH_TOKEN"
+          test -f cloudreve.tar.gz
+
+      - name: Get plugin version
+        id: version
+        run: echo "value=$(cat cloudreve/version)" >> "$GITHUB_OUTPUT"
+
+      - name: Check whether release is needed
+        id: release_check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: v${{ steps.version.outputs.value }}
+        run: |
+          current_md5=$(md5sum cloudreve.tar.gz | awk '{print $1}')
+          response_file=$(mktemp)
+          trap 'rm -f "$response_file"' EXIT
+          status=$(curl --silent --show-error \
+            --output "$response_file" \
+            --write-out '%{http_code}' \
+            --header "Authorization: Bearer $GH_TOKEN" \
+            --header "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/$GITHUB_REPOSITORY/releases/tags/$VERSION")
+
+          case "$status" in
+            200)
+              previous_md5=$(jq -r '.body // ""' "$response_file" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')
+              if [ "$previous_md5" = "$current_md5" ]; then
+                needed=false
+                echo "Package MD5 is unchanged for $VERSION; skipping duplicate publishing."
+              else
+                needed=true
+                echo "Package MD5 changed for $VERSION; publishing an update."
+              fi
+              ;;
+            404)
+              needed=true
+              echo "No release exists for $VERSION; publishing."
+              ;;
+            *)
+              echo "Unexpected response while checking release $VERSION: HTTP $status" >&2
+              cat "$response_file" >&2
+              exit 1
+              ;;
+          esac
+          echo "needed=$needed" >> "$GITHUB_OUTPUT"
+
+      - name: Sync to Gitee
+        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+        uses: worm-holes/sync-to-gitee-action@main
+        with:
+          gitee_repository: https://gitee.com/Genius-Society/rogsoft_cloudreve.git
+          gitee_username: Genius-Society
+          gitee_token: ${{ secrets.GITEE_TOKEN }}
+          branch: main
+          commit_message: "Sync from GitHub: ${{ steps.version.outputs.value }}"
+
+      - name: Publish to GitHub Release
+        if: steps.release_check.outputs.needed == 'true'
+        uses: worm-holes/publish-to-gh-action@main
+        with:
+          version: ${{ steps.version.outputs.value }}
+          token: ${{ github.token }}
+          name: cloudreve
+
+      - name: Publish to SourceForge
+        if: false # steps.release_check.outputs.needed == 'true'
+        uses: worm-holes/publish-to-sf-action@main
+        with:
+          version: ${{ steps.version.outputs.value }}
+          sf_owner: genius-society
+          sf_repo: rogsoft-cloudreve
+          sf_pass: ${{ secrets.SF_PASS }}
+          package: cloudreve.tar.gz
+          run_build: "false"
+
+      - name: Keep scheduled workflow active
+        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+        uses: worm-holes/keep-gh-ci-active-action@main
+        with:
+          days: "58"

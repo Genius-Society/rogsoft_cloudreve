@@ -1,16 +1,22 @@
 import os
 import re
+import gzip
 import json
 import hashlib
 import tarfile
+import argparse
 import subprocess
 import urllib.request
 from pathlib import Path
 
 
-def latest_release(repo):
+def latest_release(repo, gh_token: str | None = None):
+    headers = {"Accept": "application/vnd.github+json"}
+    if gh_token:
+        headers["Authorization"] = f"Bearer {gh_token}"
+
     response = urllib.request.Request(
-        f"https://api.github.com/repos/{repo}/releases/latest"
+        f"https://api.github.com/repos/{repo}/releases/latest", headers=headers
     )
     with urllib.request.urlopen(response) as json_resp:
         data: dict = json.load(json_resp)
@@ -91,21 +97,39 @@ def rm_cr():
 def pack(module_name: str):
     print("打包中...")
     output = f"{module_name}.tar.gz"
-    intermediate = f"{module_name}.tar"
-    subprocess.run(["7z", "a", "-ttar", intermediate, module_name], check=True)
-    subprocess.run(["7z", "a", "-tgzip", output, intermediate], check=True)
-    if os.path.exists(intermediate):
-        os.remove(intermediate)
-    else:
-        raise FileNotFoundError(f"生成中间产物 {intermediate} 出错!")
+    root = Path(module_name)
+    paths = sorted((root, *root.rglob("*")), key=lambda path: path.as_posix())
+    with open(output, "wb") as output_file:
+        with gzip.GzipFile(
+            filename="", mode="wb", fileobj=output_file, mtime=0
+        ) as gzip_file:
+            with tarfile.open(
+                fileobj=gzip_file, mode="w", format=tarfile.GNU_FORMAT
+            ) as archive:
+                for path in paths:
+                    info = archive.gettarinfo(str(path), arcname=path.as_posix())
+                    info.mtime = 0
+                    info.uid = 0
+                    info.gid = 0
+                    info.uname = ""
+                    info.gname = ""
+                    if info.isfile():
+                        with path.open("rb") as file:
+                            archive.addfile(info, file)
+                    else:
+                        archive.addfile(info)
 
     print(f"打包完成, 输出 {output}")
     return f"./{output}"
 
 
-def release(proj_name="cloudreve", repo_name="cloudreve/cloudreve"):
+def build(
+    gh_token: str | None = None,
+    proj_name="cloudreve",
+    repo_name="cloudreve/cloudreve",
+):
     try:
-        ver, url = latest_release(repo_name)
+        ver, url = latest_release(repo_name, gh_token)
         sha256 = remote_sha256(ver, url)
         tar = download(ver, url, f"./__pycache__/{sha256}.tar.gz", sha256)
         extract(tar, "./__pycache__")
@@ -123,8 +147,17 @@ def release(proj_name="cloudreve", repo_name="cloudreve/cloudreve"):
         pack(proj_name)
 
     except Exception as e:
-        print(f"发布出错: {e}")
+        print(f"组建出错: {e}")
 
 
 if __name__ == "__main__":
-    release()
+    parser = argparse.ArgumentParser(description="Build the Cloudreve plugin package")
+    parser.add_argument(
+        "--gh-token",
+        "--gh_token",
+        dest="gh_token",
+        default=None,
+        help="Optional GitHub token for authenticated API requests",
+    )
+    args = parser.parse_args()
+    build(args.gh_token)
