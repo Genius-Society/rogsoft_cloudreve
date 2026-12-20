@@ -6,7 +6,7 @@ on:
       - main
 
   schedule:
-    - cron: "0 18 * * *"
+    - cron: "30 18 * * *"
 
   workflow_dispatch:
 
@@ -43,7 +43,7 @@ jobs:
         id: release_check
         env:
           GH_TOKEN: ${{ github.token }}
-          VERSION: v${{ steps.version.outputs.value }}
+          VERSION: ${{ steps.version.outputs.value }}
         run: |
           current_md5=$(md5sum cloudreve.tar.gz | awk '{print $1}')
           response_file=$(mktemp)
