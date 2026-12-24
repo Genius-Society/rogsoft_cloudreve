@@ -103,12 +103,10 @@ jobs:
           version: ${{ steps.version.outputs.value }}
           owner: genius-society
           repo: rogsoft-cloudreve
-          apikey: ${{ secrets.SF_PASS }}
+          apikey: ${{ secrets.SF_KEY }}
           package: cloudreve.tar.gz
           run_build: "false"
 
       - name: Keep scheduled workflow active
         if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
         uses: worm-holes/keep-gh-ci-active-action@main
-        with:
-          days: "58"
