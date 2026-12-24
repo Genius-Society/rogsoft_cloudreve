@@ -82,11 +82,11 @@ jobs:
         if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
         uses: worm-holes/sync-to-gitee-action@main
         with:
-          gitee_repository: https://gitee.com/Genius-Society/rogsoft_cloudreve.git
-          gitee_username: Genius-Society
-          gitee_token: ${{ secrets.GITEE_TOKEN }}
+          repo_id: Genius-Society/rogsoft_cloudreve
+          username: Genius-Society
+          token: ${{ secrets.GITEE_TOKEN }}
           branch: main
-          commit_message: "Sync from GitHub: ${{ steps.version.outputs.value }}"
+          commit_msg: "Sync from GitHub: ${{ steps.version.outputs.value }}"
 
       - name: Publish to GitHub Release
         if: steps.release_check.outputs.needed == 'true'
@@ -97,13 +97,13 @@ jobs:
           name: cloudreve
 
       - name: Publish to SourceForge
-        if: false # steps.release_check.outputs.needed == 'true'
+        if: steps.release_check.outputs.needed == 'true'
         uses: worm-holes/publish-to-sf-action@main
         with:
           version: ${{ steps.version.outputs.value }}
-          sf_owner: genius-society
-          sf_repo: rogsoft-cloudreve
-          sf_pass: ${{ secrets.SF_PASS }}
+          owner: genius-society
+          repo: rogsoft-cloudreve
+          apikey: ${{ secrets.SF_PASS }}
           package: cloudreve.tar.gz
           run_build: "false"
 
