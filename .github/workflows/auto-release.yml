@@ -27,56 +27,12 @@ jobs:
           ref: main
           fetch-depth: 0
 
-      - name: Build plugin package
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          rm -f cloudreve.tar.gz
-          python ./build.py --gh-token "$GH_TOKEN"
-          test -f cloudreve.tar.gz
-
-      - name: Get plugin version
-        id: version
-        run: echo "value=$(cat cloudreve/version)" >> "$GITHUB_OUTPUT"
-
-      - name: Check whether release is needed
-        id: release_check
-        env:
-          GH_TOKEN: ${{ github.token }}
-          VERSION: ${{ steps.version.outputs.value }}
-        run: |
-          current_md5=$(md5sum cloudreve.tar.gz | awk '{print $1}')
-          response_file=$(mktemp)
-          trap 'rm -f "$response_file"' EXIT
-          status=$(curl --silent --show-error \
-            --output "$response_file" \
-            --write-out '%{http_code}' \
-            --header "Authorization: Bearer $GH_TOKEN" \
-            --header "Accept: application/vnd.github+json" \
-            "https://api.github.com/repos/$GITHUB_REPOSITORY/releases/tags/$VERSION")
-
-          case "$status" in
-            200)
-              previous_md5=$(jq -r '.body // ""' "$response_file" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')
-              if [ "$previous_md5" = "$current_md5" ]; then
-                needed=false
-                echo "Package MD5 is unchanged for $VERSION; skipping duplicate publishing."
-              else
-                needed=true
-                echo "Package MD5 changed for $VERSION; publishing an update."
-              fi
-              ;;
-            404)
-              needed=true
-              echo "No release exists for $VERSION; publishing."
-              ;;
-            *)
-              echo "Unexpected response while checking release $VERSION: HTTP $status" >&2
-              cat "$response_file" >&2
-              exit 1
-              ;;
-          esac
-          echo "needed=$needed" >> "$GITHUB_OUTPUT"
+      - name: Build plugin and check release
+        id: build
+        uses: worm-holes/build-rogsoft-plugin-action@main
+        with:
+          plugin_name: cloudreve
+          gh_token: ${{ github.token }}
 
       - name: Sync to Gitee
         if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
@@ -86,21 +42,21 @@ jobs:
           username: Genius-Society
           token: ${{ secrets.GITEE_TOKEN }}
           branch: main
-          commit_msg: "Sync from GitHub: ${{ steps.version.outputs.value }}"
+          commit_msg: "Sync from GitHub: ${{ steps.build.outputs.version }}"
 
       - name: Publish to GitHub Release
-        if: steps.release_check.outputs.needed == 'true'
+        if: steps.build.outputs.release_needed == 'true'
         uses: worm-holes/publish-to-gh-action@main
         with:
-          version: ${{ steps.version.outputs.value }}
+          version: ${{ steps.build.outputs.version }}
           token: ${{ github.token }}
           name: cloudreve
 
       - name: Publish to SourceForge
-        if: steps.release_check.outputs.needed == 'true'
+        if: steps.build.outputs.release_needed == 'true'
         uses: worm-holes/publish-to-sf-action@main
         with:
-          version: ${{ steps.version.outputs.value }}
+          version: ${{ steps.build.outputs.version }}
           owner: genius-society
           repo: rogsoft-cloudreve
           key: ${{ secrets.SF_KEY }}
